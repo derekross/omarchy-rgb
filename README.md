@@ -76,8 +76,8 @@ echo '#7aa2f7' > ~/.config/omarchy/themes/tokyo-night/keyboard.rgb
 omarchy theme set tokyo-night
 ```
 
-`LED_SATURATION`, `WAVE_HUE_RANGE` and the effect timings are at the top of
-`bin/omarchy-rgb`. After changing them, restart the shell with
+`LED_SATURATION`, `WAVE_HUE_RANGE`, `GPU_FPS`, `HEADER_LEDS` and the effect
+timings are at the top of `bin/omarchy-rgb`. After changing them, restart the shell with
 `omarchy restart shell`.
 
 ## Corsair VOID headsets
@@ -86,8 +86,36 @@ OpenRGB doesn't support these headsets yet, so the daemon drives them directly
 over hidraw. The protocol comes from SignalRGB's VOID PRO plugin, and has been
 tested on a VOID PRO Wireless (`1b1c:0a1a`).
 
+The receiver's lighting interface is root-only by default, and OpenRGB's udev
+rules don't cover it. Install the rule that ships with the plugin, then unplug
+the receiver and plug it back in:
+
+```bash
+sudo install -m 644 ~/.config/omarchy/plugins/derekross.rgb/udev/60-omarchy-rgb.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+Until then the panel lists the headset as found but not open to your user.
+
 The headset's mic mute LED stays off while the daemon controls the lighting. It
 comes back in Manual mode, or when the headset is switched off and on.
+
+## Motherboard headers and LED strips
+
+Addressable headers start with no LEDs in OpenRGB until they are given a size,
+and a header with no LEDs is sent nothing, so fans and strips plugged into it
+keep their factory rainbow. The daemon gives any header still at zero 60 LEDs
+(`HEADER_LEDS`), or the most the header allows if that is fewer, and OpenRGB
+saves the size. A size you set in the OpenRGB app is left alone, so set the
+real LED count there if a wave looks stretched or part of a strip stays dark.
+
+## Graphics cards
+
+A graphics card takes colors over its own I2C bus, through the graphics
+driver, and each update keeps a CPU thread busy for tens of milliseconds. Pulse
+and wave therefore update graphics cards 4 times a second (`GPU_FPS`) and
+everything else 30 times a second. On an RTX 5080 that is about a quarter of
+a CPU core while an animated effect runs, against a full core at 30.
 
 ## Room lights (Philips Hue)
 

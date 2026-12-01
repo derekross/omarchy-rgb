@@ -67,6 +67,18 @@ WAVE_PERIOD = 6.0       # seconds for the palette to sweep past a point
 WAVE_HUE_RANGE = 1 / 6  # theme colors within 60 degrees of the main color
 LED_SATURATION = 1.0    # minimum saturation for wave colors (1.0 = pure hues)
 STATIC_REFRESH = 2.0    # resend static colors to cover replugged devices
+# Graphics cards take colors over the card's own I2C bus, through the graphics
+# driver. Each update keeps an OpenRGB thread busy in the kernel for tens of
+# milliseconds (about 60 ms on an RTX 5080), so FPS updates a second pin a CPU
+# core and compete with whatever is rendering. A few a second still reads as
+# a pulse or wave on a card's logo, at about a quarter of a core.
+GPU_FPS = 4
+# Addressable headers (motherboard ARGB headers, LED strip controllers) start
+# with no LEDs until someone sizes them in the OpenRGB app, and a zone with no
+# LEDs is sent nothing, so whatever is plugged in keeps its factory lighting.
+# Zones still at zero are given this many LEDs, or the most the zone allows if
+# that is fewer. Sizes set in the OpenRGB app are left alone.
+HEADER_LEDS = 60
 
 PKT_CONTROLLER_COUNT = 0
 PKT_CONTROLLER_DATA = 1
@@ -74,6 +86,7 @@ PKT_PROTOCOL_VERSION = 40
 PKT_SET_CLIENT_NAME = 50
 PKT_DEVICE_LIST_UPDATED = 100
 PKT_REQUEST_RESCAN = 140
+PKT_RESIZE_ZONE = 1000
 PKT_UPDATE_LEDS = 1050
 PKT_SET_CUSTOM_MODE = 1100
 PKT_UPDATE_MODE = 1101
@@ -107,6 +120,8 @@ DEVICE_TYPES = {0: "motherboard", 1: "memory", 2: "gpu", 3: "cooler", 4: "ledstr
 # covers these with one plugin; only 0x0A1A has been tested here).
 VOID_PIDS = {0x0A14, 0x0A16, 0x0A17, 0x0A1A, 0x0A1D}
 HEADSET_SCAN = 5.0      # seconds between hotplug scans / take-control resends
+HEADSET_NO_ACCESS = ("Corsair VOID headset found, but its device isn't open to your user. "
+                     "Install the udev rule from the plugin's README, then replug the receiver.")
 
 
 # Theme colors
@@ -243,8 +258,9 @@ class Device:
         if version >= 1:
             r.string()                              # vendor
         self.description = r.string()
-        for _ in range(3):
-            r.string()                              # version, serial, location
+        r.string()                                  # version
+        r.string()                                  # serial
+        self.location = r.string()
         mode_count = r.take("H")
         r.take("i")                                 # active mode
         # Each mode's description is kept as sent, to select it by name with
@@ -263,9 +279,12 @@ class Device:
             r.array(r.take("H"))                    # mode colors
             self.modes[mode_name] = (mode_index, data[start:r.pos])
         self.positions = []
-        for _ in range(r.take("H")):                # zones
+        self.unsized = []                           # (zone, most LEDs) for resizable zones still at zero
+        for zone_index in range(r.take("H")):       # zones
             r.string()
-            zone_type, _, _, count = r.take("iIII")
+            zone_type, _, leds_max, count = r.take("iIII")
+            if count == 0 and leds_max > 0:
+                self.unsized.append((zone_index, leds_max))
             if len(self.positions) + count > MAX_LEDS:
                 raise ConnectionError("too many LEDs from OpenRGB server")
             zone = [(i / max(count - 1, 1), 0.5) for i in range(count)]
@@ -284,6 +303,8 @@ class Device:
             self.positions.extend(zone)
         self.index = index
         self.room = self.description.startswith(ROOM_LIGHTS)
+        self.interval = 1 / GPU_FPS if self.type == "gpu" else 0.0
+        self.next_send = 0.0
         self.led_count = r.take("H")
         # Zones normally account for every LED; pad if a device reports extras.
         while len(self.positions) < self.led_count:
@@ -292,6 +313,10 @@ class Device:
 
 
 class Client:
+    # Zones already given a size, by device and zone, for the daemon's lifetime:
+    # one that stays at zero anyway isn't resized again on every listing.
+    sized = set()
+
     def __init__(self):
         self.sock = socket.create_connection((HOST, PORT), timeout=5)
         self.send(0, PKT_PROTOCOL_VERSION, struct.pack("<I", PROTOCOL))
@@ -347,11 +372,26 @@ class Client:
         for i in range(count):
             self.send(i, PKT_CONTROLLER_DATA, struct.pack("<I", self.version))
             device = Device(i, self.recv(PKT_CONTROLLER_DATA), self.version)
+            if not device.room and self.size_zones(device):
+                self.send(i, PKT_CONTROLLER_DATA, struct.pack("<I", self.version))
+                device = Device(i, self.recv(PKT_CONTROLLER_DATA), self.version)
             devices.append(device)
             if not device.room:                     # room lights wait for room sync
                 self.send(i, PKT_SET_CUSTOM_MODE)
         self.devices_changed = False
         return devices
+
+    def size_zones(self, device):
+        """Give the device's resizable zones that have no LEDs a size (see
+        HEADER_LEDS); True if any were resized. The server saves the sizes."""
+        resized = False
+        for zone, most in device.unsized:
+            key = (device.name, device.location, zone)
+            if key not in self.sized:
+                self.sized.add(key)
+                self.send(device.index, PKT_RESIZE_ZONE, struct.pack("<ii", zone, min(most, HEADER_LEDS)))
+                resized = True
+        return resized
 
     def set_mode(self, device, name):
         """Select one of the device's modes by name."""
@@ -742,6 +782,7 @@ def daemon():
     headsets = {}
     room = RoomSync()
     loaded = written = plugged = None
+    notes = []                      # setup problems to show in the panel
     next_connect = next_poll = next_scan = 0.0
     last_sent = last_checked = 0.0
     start = time.monotonic()
@@ -803,6 +844,7 @@ def daemon():
                         room.active.clear()
                 plugged = hid
                 present = find_headsets()
+                notes = []
                 for path in set(headsets) - set(present):
                     headsets.pop(path).close()
                 for path in present:
@@ -810,6 +852,9 @@ def daemon():
                         headset = headsets.setdefault(path, Headset(path))
                         if effect != "manual":
                             headset.take_control()
+                    except PermissionError:
+                        headsets.pop(path, None)
+                        notes = [HEADSET_NO_ACCESS]
                     except OSError:
                         headsets.pop(path, None)
                 last_sent = 0.0
@@ -828,6 +873,7 @@ def daemon():
                     room.active.clear()
 
             status = make_status(effect, main, palette, devices + list(headsets.values()))
+            status["notes"] = notes
             status["room"] = {
                 "enabled": room_on,
                 "available": bool(RoomSync.areas(devices)),
@@ -847,6 +893,9 @@ def daemon():
                         for device in devices:
                             if device.room and device.index not in room.active:
                                 continue
+                            if animated and now < device.next_send:
+                                continue        # a slow device, between its updates
+                            device.next_send = now + device.interval
                             client.update(device, frame(effect, device, t, main, palette))
                     except OSError:
                         client.close()
