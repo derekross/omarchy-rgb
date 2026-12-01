@@ -30,6 +30,7 @@ Panel {
   readonly property bool running: status.running === true
   readonly property string effect: status.effect || ""
   readonly property var devices: status.devices || []
+  readonly property var notes: status.notes || []
   readonly property var palette: status.palette || []
   readonly property var room: status.room || ({})
   readonly property bool roomShown: running && (room.available === true || room.enabled === true)
@@ -377,7 +378,7 @@ Panel {
           }
 
           Text {
-            visible: root.devices.length === 0
+            visible: root.devices.length === 0 && root.notes.length === 0
             textFormat: Text.PlainText
             text: "Looking for devices…"
             color: root.bar.foreground
@@ -409,6 +410,22 @@ Panel {
                 font.pixelSize: Style.font.bodySmall
                 anchors.verticalCenter: parent.verticalCenter
               }
+            }
+          }
+
+          // Devices found but not usable yet, and what to do about it.
+          Repeater {
+            model: root.notes
+            Text {
+              required property var modelData
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              text: modelData
+              color: root.bar.foreground
+              opacity: 0.6
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.bodySmall
             }
           }
         }

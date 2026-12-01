@@ -1,0 +1,13 @@
+# Corsair VOID wireless headset receivers. OpenRGB's own udev rules don't cover
+# them, so without this the lighting interface is root-only and omarchy-rgb
+# can't drive the headset. Grants access to the user logged in at the seat.
+#
+# Install:
+#   sudo install -m 644 60-omarchy-rgb.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+# then unplug the receiver and plug it back in.
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0a14", TAG+="uaccess"
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0a16", TAG+="uaccess"
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0a17", TAG+="uaccess"
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0a1a", TAG+="uaccess"
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0a1d", TAG+="uaccess"
